@@ -166,6 +166,23 @@ describe("browser evidence", () => {
     const results = await collectReport(input);
     expect(results.get("c2")?.passed).toBeUndefined();
     expect(results.get("c2")?.completed).toBe(true);
+    const result = results.get("c2");
+    const claim = input.claims[1];
+    if (!result || !claim) throw new Error("Missing collected result");
+    let called = false;
+    const judgments = await judgeClaims([{ claim, result, screenshotDataUrl: "fixture-image" }], {
+      apiKey: "test-only",
+      fetchImpl: async () => {
+        called = true;
+        return Response.json({
+          answers: [{ type: "predicate", name: claim.id, probability: 0.01 }],
+        });
+      },
+    });
+    expect(judgments.get(claim.id)).toEqual({ verdict: "unverified" });
+    expect(called).toBe(false);
+    expect(result.evidence.some((e) => e.text?.includes("ASSERTION_INCONCLUSIVE"))).toBe(true);
+    expect(result.evidence.some((e) => e.type === "screenshot")).toBe(true);
     expect(
       results.get("c2")?.steps?.some((step) => step.observation?.includes("Custom fields")),
     ).toBe(true);

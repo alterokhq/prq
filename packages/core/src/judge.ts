@@ -99,10 +99,7 @@ export async function judgeClaims(
       }
     }
     if (input.claim.kind === "human") out.set(input.claim.id, { verdict: "needs_human" });
-    else if (
-      (input.result.passed === undefined && input.result.completed !== true) ||
-      !relevant(input)
-    )
+    else if (input.result.passed === undefined || !relevant(input))
       out.set(input.claim.id, { verdict: "unverified" });
     else runnable.push(input);
   }
