@@ -195,3 +195,68 @@ it("blocks unavailable independent checks even when claims are marked held", asy
   );
   expect(coverageIssues(proof(audit)).join("\n")).toContain("No independent check selected");
 });
+
+it("keeps compound informal requirements verbatim and diagnoses paraphrases without exposing output", async () => {
+  const original = "on /edit and /new, save first, cancel after; 12 apart\nkeep names whole";
+  const promise: DraftClaim = { id: "c1", text: "Save comes first.", kind: "browser" };
+  const rewritten = responses([{ requirements: ["On /edit, save comes first."] }]);
+  const failed = await assessTaskCoverage(
+    { task: original, claims: [promise], commands: [] },
+    { model: rewritten },
+  );
+  expect(failed).toMatchObject({
+    status: "unavailable",
+    requirements: [],
+    reason: expect.stringContaining("non-verbatim"),
+  });
+  expect(rewritten.doGenerateCalls).toHaveLength(1);
+  expect(JSON.stringify(failed)).not.toContain("On /edit");
+  const exact = responses([
+    { requirements: [original] },
+    {
+      requirements: [
+        {
+          requirement_id: "r1",
+          status: "uncertain",
+          claim_ids: ["c1"],
+          reason: "Only part is promised",
+        },
+      ],
+      checks: mapping.checks,
+    },
+  ]);
+  const accepted = await assessTaskCoverage(
+    { task: original, claims: [promise], commands: [] },
+    { model: exact },
+  );
+  expect(accepted).toMatchObject({
+    status: "assessed",
+    requirements: [{ text: original, status: "uncertain" }],
+  });
+  expect(lockClaims(plannedClaims([promise], accepted))).toBe(lockClaims([promise]));
+});
+
+it("distinguishes invalid structured output from a failed planning request", async () => {
+  const invalid = await assessTaskCoverage(
+    { task, claims, commands: [] },
+    { model: responses([{ unexpected: true }]) },
+  );
+  expect(invalid).toMatchObject({
+    status: "unavailable",
+    reason: expect.stringContaining("invalid structured output"),
+  });
+  const failed = await assessTaskCoverage(
+    { task, claims, commands: [] },
+    {
+      model: model(),
+      onRequest(stage) {
+        if (stage === "coverage") throw new Error("private credential");
+      },
+    },
+  );
+  expect(failed).toMatchObject({
+    status: "unavailable",
+    reason: expect.stringContaining("planning request failed"),
+  });
+  expect(JSON.stringify(failed)).not.toContain("private credential");
+});
