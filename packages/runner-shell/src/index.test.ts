@@ -32,6 +32,96 @@ async function repository() {
 }
 
 describe("shell runner", () => {
+  it("runs duplicate commands once per invocation and clones evidence for each claim", async () => {
+    const root = await repository();
+    const claims = ["a", "b"].map((id) => ({
+      id,
+      text: "The command provides evidence",
+      kind: "command" as const,
+      check: { command: "node -e 'console.log(require(\"crypto\").randomUUID());process.exit(3)'" },
+    }));
+    const ctx = { worktree: root, appUrl: "", runDir: root, timeoutMs: 5000 };
+    const first = await shellRunner.run(claims, ctx);
+    const output = (id: string) =>
+      first.get(id)?.evidence.find((e) => e.type === "command")?.stdout;
+    expect(output("a")).toBeTruthy();
+    expect(output("b")).toBe(output("a"));
+    expect(first.get("b")?.passed).toBe(false);
+    first.get("a")?.evidence.splice(0);
+    expect(first.get("b")?.evidence.length).toBeGreaterThan(0);
+    const next = await shellRunner.run(claims, ctx);
+    expect(next.get("a")?.evidence.find((e) => e.type === "command")?.stdout).not.toBe(output("b"));
+  });
+
+  it("stops later claims and releases the lock after a real SIGTERM", async () => {
+    const root = await repository();
+    const ready = join(root, "ready");
+    const command = `node -e 'require("fs").writeFileSync(${JSON.stringify(ready)}, "ready");setInterval(()=>{},1000)'`;
+    const script = `
+      import { shellRunner } from ${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)};
+      const results = await shellRunner.run([
+        {id:"first", text:"first", kind:"command", check:{command:process.argv[2]}},
+        {id:"later", text:"later", kind:"command", check:{command:"echo must-not-run"}}
+      ], {worktree:process.argv[1], runDir:process.argv[1], appUrl:"", timeoutMs:5000});
+      console.log(JSON.stringify([...results]));
+    `;
+    const child = execa(process.execPath, ["--input-type=module", "-e", script, root, command], {
+      env: { HOME: root },
+      reject: false,
+    });
+    try {
+      await expect
+        .poll(async () => readFile(ready, "utf8").catch(() => ""), { timeout: 4000 })
+        .toBe("ready");
+      child.kill("SIGTERM");
+      const result = await child;
+      expect(result.exitCode).toBe(130);
+      expect(result.stdout).toContain("Command execution was cancelled.");
+      expect(result.stdout).not.toContain("must-not-run");
+      await expect(readFile(join(root, ".prq", "command.lock"))).rejects.toThrow();
+    } finally {
+      child.kill("SIGTERM");
+      await child;
+    }
+  });
+
+  it("never overlaps distinct commands", async () => {
+    const root = await repository();
+    const marker = JSON.stringify(join(root, "active"));
+    const claims = ["a", "b"].map((id) => ({
+      id,
+      text: "check",
+      kind: "command" as const,
+      check: {
+        command: `node -e 'const fs=require("fs");fs.mkdirSync(${marker});setTimeout(()=>{fs.rmdirSync(${marker});console.log("${id}")},100)'`,
+      },
+    }));
+    const results = await shellRunner.run(claims, {
+      worktree: root,
+      appUrl: "",
+      runDir: root,
+      timeoutMs: 5000,
+    });
+    expect(results.get("a")?.passed).toBe(true);
+    expect(results.get("b")?.passed).toBe(true);
+  });
+
+  it("caps supported suite workers", async () => {
+    const root = await repository();
+    const result = await shellRunner.run(
+      [
+        {
+          id: "cap",
+          text: "workers bounded",
+          kind: "command",
+          check: { command: 'test "$VITEST_MAX_WORKERS" = 1' },
+        },
+      ],
+      { worktree: root, appUrl: "", runDir: root, timeoutMs: 5000 },
+    );
+    expect(result.get("cap")?.passed).toBe(true);
+  });
+
   it("executes in a nested project and rebases pnpm and sibling workspace links into the captured commit", async () => {
     const root = await repository();
     const project = join(root, "service");

@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import type { DraftClaim, RunContext, Runner, RunResult } from "@prq/core";
 import { execa } from "execa";
 import { copyDependencies } from "./dependencies.js";
+import { acquireExecutionLock, executeCommand, executionLock } from "./execution.js";
 import { collectTestReport, prepareTestReport } from "./test-report.js";
 
 const tester = "shell / isolated HEAD worktree";
@@ -16,6 +17,9 @@ function commandEnvironment(): NodeJS.ProcessEnv {
   }
   env.CI = "1";
   env.NO_COLOR = "1";
+  env.VITEST_MAX_WORKERS = "1";
+  env.CARGO_BUILD_JOBS = "1";
+  env.OMP_NUM_THREADS = "1";
   return env;
 }
 
@@ -28,7 +32,11 @@ function unavailable(message: string, started: number): RunResult {
   };
 }
 
-async function runClaim(claim: DraftClaim, ctx: RunContext): Promise<RunResult> {
+async function runClaim(
+  claim: DraftClaim,
+  ctx: RunContext,
+  signal: AbortSignal,
+): Promise<RunResult> {
   const started = Date.now();
   const command = claim.check?.command;
   if (!command?.trim()) return unavailable("No command was supplied for this claim.", started);
@@ -37,6 +45,7 @@ async function runClaim(claim: DraftClaim, ctx: RunContext): Promise<RunResult> 
   let created = false;
   let result: RunResult = unavailable("The command did not execute.", started);
   try {
+    signal.throwIfAborted();
     const root = await realpath(ctx.worktree);
     const project = relative(root, await realpath(ctx.projectDir ?? root));
     if (project === ".." || project.startsWith(`..${sep}`) || isAbsolute(project))
@@ -66,18 +75,14 @@ async function runClaim(claim: DraftClaim, ctx: RunContext): Promise<RunResult> 
       }
     }
     ctx.onProgress?.(claim.id, `running ${command}`);
-    const execution = await execa(command, {
+    const execution = await executeCommand(command, {
       cwd: workingDirectory,
-      shell: true,
-      reject: false,
-      timeout: ctx.timeoutMs,
-      forceKillAfterDelay: 1000,
-      maxBuffer: 1024 * 1024,
+      timeoutMs: ctx.timeoutMs,
+      signal,
       env: {
         ...commandEnvironment(),
         ...(report ? { PRQ_TEST_REPORT: report.target, PRQ_RUN_TOKEN: report.token } : {}),
       },
-      extendEnv: false,
     });
     const stdout = execution.stdout.slice(-8000);
     const stderr = execution.stderr.slice(-8000);
@@ -143,7 +148,9 @@ async function runClaim(claim: DraftClaim, ctx: RunContext): Promise<RunResult> 
     });
   } catch {
     result = unavailable(
-      "The isolated command runner could not prepare the committed project or its workspace dependencies. Check the project path, installed dependencies and links; dependencies outside the repository are unsupported.",
+      signal.aborted
+        ? "Command execution was cancelled."
+        : "The isolated command runner could not prepare the committed project or its workspace dependencies. Check the project path, installed dependencies and links; dependencies outside the repository are unsupported.",
       started,
     );
   } finally {
@@ -166,12 +173,59 @@ async function runClaim(claim: DraftClaim, ctx: RunContext): Promise<RunResult> 
 export const shellRunner: Runner = {
   kind: "command",
   async run(claims, ctx) {
-    return new Map(
-      await Promise.all(
-        claims.map(
-          async (claim): Promise<[string, RunResult]> => [claim.id, await runClaim(claim, ctx)],
-        ),
-      ),
-    );
+    const results = new Map<string, RunResult>();
+    if (!claims.length) return results;
+    let release: () => Promise<void>;
+    try {
+      release = await acquireExecutionLock();
+    } catch {
+      for (const claim of claims)
+        results.set(
+          claim.id,
+          unavailable(
+            `Command execution is locked or unavailable at ${executionLock}. Retry after the other PRQ finishes. For an abandoned lock, stop its owner's descendants before removing it manually.`,
+            Date.now(),
+          ),
+        );
+      return results;
+    }
+    const controller = new AbortController();
+    const interrupt = () => {
+      controller.abort();
+      process.exitCode = 130;
+    };
+    process.on("SIGINT", interrupt);
+    process.on("SIGTERM", interrupt);
+    const commands = new Map<string, RunResult>();
+    try {
+      for (const claim of claims) {
+        if (controller.signal.aborted) {
+          results.set(claim.id, unavailable("Command execution was cancelled.", Date.now()));
+          continue;
+        }
+        const command = claim.check?.command;
+        const previous = command ? commands.get(command) : undefined;
+        if (previous) {
+          const shared = structuredClone(previous);
+          shared.evidence.push({
+            type: "note",
+            text: "Reused the identical command's execution in this run. This claim still requires independent judgment of its relevance.",
+          });
+          results.set(claim.id, shared);
+        } else {
+          const result = await runClaim(claim, ctx, controller.signal);
+          results.set(claim.id, result);
+          if (command) commands.set(command, structuredClone(result));
+        }
+      }
+    } finally {
+      try {
+        await release();
+      } finally {
+        process.removeListener("SIGINT", interrupt);
+        process.removeListener("SIGTERM", interrupt);
+      }
+    }
+    return results;
   },
 };
