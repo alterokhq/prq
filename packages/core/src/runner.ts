@@ -24,9 +24,9 @@ export interface RunContext {
 }
 
 export interface RunResult {
-  /** Did the check itself pass? Undefined when nothing runnable happened (unverified). */
+  /** Did the check itself pass? Undefined when execution was unavailable or the check was inconclusive (unverified). */
   passed?: boolean;
-  /** A final assertion completed but could not settle the claim. Never use for infrastructure issues. */
+  /** A final assertion completed but could not settle the claim. This preserves execution provenance, not eligibility for judgment. Never use for infrastructure issues. */
   completed?: boolean;
   /** Recorded interactions and screen observations, without source code or raw process logs. */
   steps?: { action: string; observation?: string }[];

@@ -132,46 +132,47 @@ describe("independent observations", () => {
 
 describe("completed ambiguous assertions", () => {
   it.each([
-    [0.2, "broken"],
-    [0.5, "needs_human"],
-    [0.95, "needs_human"],
-  ])("judges ambiguity at %s without claiming held", async (probability, verdict) => {
-    let request = "";
-    const result = {
-      completed: true,
-      evidence: [],
-      steps: [
+    [0.2, "unverified"],
+    [0.5, "unverified"],
+    [0.95, "unverified"],
+  ])(
+    "keeps inconclusive execution unverified without consulting a judge at %s",
+    async (probability, verdict) => {
+      let request = "";
+      const result = {
+        completed: true,
+        evidence: [],
+        steps: [
+          {
+            action: "Enter DARK",
+            observation: "Dark mode was visible before entry; no matches after entry",
+          },
+        ],
+        tester: "browser",
+        duration_ms: 1,
+      };
+      const out = await judgeClaims(
+        [
+          {
+            claim,
+            result,
+            screenshotDataUrls: ["data:image/png;base64,before", "data:image/png;base64,after"],
+          },
+        ],
         {
-          action: "Enter DARK",
-          observation: "Dark mode was visible before entry; no matches after entry",
+          apiKey: "test",
+          fetchImpl: async (_url, init) => {
+            request = String(init?.body);
+            return new Response(
+              JSON.stringify({ answers: [{ type: "predicate", name: "c1", probability }] }),
+            );
+          },
         },
-      ],
-      tester: "browser",
-      duration_ms: 1,
-    };
-    const out = await judgeClaims(
-      [
-        {
-          claim,
-          result,
-          screenshotDataUrls: ["data:image/png;base64,before", "data:image/png;base64,after"],
-        },
-      ],
-      {
-        apiKey: "test",
-        fetchImpl: async (_url, init) => {
-          request = String(init?.body);
-          return new Response(
-            JSON.stringify({ answers: [{ type: "predicate", name: "c1", probability }] }),
-          );
-        },
-      },
-    );
-    expect(out.get("c1")?.verdict).toBe(verdict);
-    expect(request).toContain("Enter DARK");
-    expect(request).toContain("base64,before");
-    expect(request).toContain("base64,after");
-  });
+      );
+      expect(out.get("c1")?.verdict).toBe(verdict);
+      expect(request).toBe("");
+    },
+  );
   it("does not judge provider timeouts even if screenshots exist", async () => {
     let called = false;
     const out = await judgeClaims(

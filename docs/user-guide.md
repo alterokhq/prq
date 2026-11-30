@@ -180,3 +180,5 @@ The separate [seeded fixture benchmark](../bench/README.md) contains twelve case
 - Historical benchmark artifacts describe their recorded binary and models. They do not evaluate the new provider adapters; run fresh evaluations before drawing conclusions about live accuracy.
 
 When saving a historical run, the CLI archives generated `index.html`, `card.html` and `summary.md` under names containing `.pre-0.2` before updating JSON. These are historical snapshots; use `prq show` for the current decision. Removed `open` and `render` commands explain the replacement and exit 2.
+
+Browser `ASSERTION_INCONCLUSIVE` results remain **unverified**, even when screenshots exist. A completed attempt does not establish a passing or contradicted assertion. PRQ preserves its observations and artifacts but skips independent judgment until a fresh check produces a definite result. Older saved reports keep their original verdicts; rerun them to apply this policy.
