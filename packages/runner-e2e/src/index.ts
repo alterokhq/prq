@@ -68,7 +68,7 @@ export const e2eRunner: Runner = {
               "--retries",
               "0",
               "--workers",
-              "4",
+              "1",
               "--max-duration",
               String(ctx.timeoutMs),
               ...(ctx.cacheDir ? ["--cache-dir", ctx.cacheDir] : []),

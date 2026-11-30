@@ -85,3 +85,32 @@ The full report is stored at `evidence/<claim-id>/test-report.json` inside the P
 The report is limited to 10 MB and 100,000 test rows. An attachment is `{ "name": "trace", "path": "relative/or/absolute/file" }`. PRQ copies up to 20 files of at most 5 MB each from inside the selected project. External, symlink-file, missing and oversized attachments are marked unavailable with a diagnostic. Saved attachment paths are relative to the saved test report. Playwright path-backed attachments are collected; inline attachment bodies and Vitest artifacts are not currently exported. Reports and captured output remain available after checkout cleanup.
 
 Only numeric summary fields and a sanitized command label go to the judge, not test names, attachment contents, raw command output or source code. Framework labels in summaries are adapter metadata. Inspect local artifacts before sharing them.
+
+## Resource limits for command checks
+
+Command checks execute serially, including worktree preparation and dependency copies.
+A cooperative account-wide lock at `~/.prq/command.lock` prevents overlapping command
+batches from updated PRQ processes across repositories and worktrees. A busy or
+unwritable lock leaves the checks unverified immediately. PRQ never steals a lock:
+after a crash or SIGKILL, inspect the PID recorded in that file and stop any surviving
+children before manually removing it. Older PRQ versions do not honor this lock.
+
+Within one runner invocation, identical command strings execute once. Each claim
+receives its own copy of the evidence and is judged separately for relevance. This
+also reuses failed or unavailable executions; a new verification run executes again.
+The copied structured-report path refers to the original execution's artifact.
+
+The child environment sets `VITEST_MAX_WORKERS=1`, `CARGO_BUILD_JOBS=1` and
+`OMP_NUM_THREADS=1`. Browser checks use one e2e worker. Command wrappers must preserve
+supported limits or explicitly pass their framework's worker option, such as
+`vitest run --maxWorkers=1` or `playwright test --workers=1`. Arbitrary commands,
+explicit framework overrides, builds, and other running applications are not subject
+to an OS CPU or memory quota.
+
+On POSIX, commands run in their own process group. Timeout, SIGINT, SIGTERM and
+normal shell exit terminate that group, escalating to SIGKILL after a grace period.
+Cancellation stops subsequent command claims. Programs that deliberately detach into
+another process group must forward cancellation themselves; PRQ is not an OS sandbox.
+Windows command checks remain unverified because this runner cannot guarantee
+process-group cleanup there. Browser-runner process cleanup and scheduling are separate
+from the shell-runner lock.
